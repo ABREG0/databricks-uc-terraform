@@ -1,0 +1,296 @@
+# Azure DevOps Pipeline for Databricks Unity Catalog Terraform Deployment
+# This pipeline validates, plans, and applies Terraform configurations
+
+trigger:
+  branches:
+    include:
+      - main
+      - master
+  paths:
+    include:
+      - modules/**
+      - examples/**
+
+pr:
+  branches:
+    include:
+      - main
+      - master
+
+parameters:
+  - name: environment
+    displayName: 'Target Environment'
+    type: string
+    default: 'dev'
+    values:
+      - dev
+      - staging
+      - prod
+
+  - name: terraformAction
+    displayName: 'Terraform Action'
+    type: string
+    default: 'plan'
+    values:
+      - plan
+      - apply
+      - destroy
+
+  - name: exampleToRun
+    displayName: 'Example to Deploy'
+    type: string
+    default: 'basic-catalog-schema-table'
+    values:
+      - basic-catalog-schema-table
+      - external-location-managed-identity
+      - external-location-keyvault
+      - external-location-service-principal
+
+variables:
+  - name: terraformVersion
+    value: '1.6.0'
+  - name: workingDirectory
+    value: '$(System.DefaultWorkingDirectory)/examples/${{ parameters.exampleToRun }}'
+  - name: tfStateResourceGroup
+    value: 'rg-terraform-state'
+  - name: tfStateStorageAccount
+    value: 'stterraformstate$(parameters.environment)'
+  - name: tfStateContainer
+    value: 'tfstate'
+  - name: tfStateKey
+    value: 'databricks-uc-${{ parameters.exampleToRun }}-${{ parameters.environment }}.tfstate'
+
+stages:
+  # ============================================
+  # Stage 1: Validate
+  # ============================================
+  - stage: Validate
+    displayName: 'Validate Terraform'
+    jobs:
+      - job: Validate
+        displayName: 'Terraform Validate'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+            displayName: 'Checkout Repository'
+
+          - task: TerraformInstaller@1
+            displayName: 'Install Terraform ${{ variables.terraformVersion }}'
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Init (Local Backend)'
+            inputs:
+              provider: 'azurerm'
+              command: 'init'
+              workingDirectory: '$(workingDirectory)'
+              backendType: 'azurerm'
+              backendServiceArm: '$(azureServiceConnection)'
+              backendAzureRmResourceGroupName: '$(tfStateResourceGroup)'
+              backendAzureRmStorageAccountName: '$(tfStateStorageAccount)'
+              backendAzureRmContainerName: '$(tfStateContainer)'
+              backendAzureRmKey: '$(tfStateKey)'
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Validate'
+            inputs:
+              provider: 'azurerm'
+              command: 'validate'
+              workingDirectory: '$(workingDirectory)'
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Format Check'
+            inputs:
+              provider: 'azurerm'
+              command: 'custom'
+              customCommand: 'fmt'
+              commandOptions: '-check -recursive'
+              workingDirectory: '$(workingDirectory)'
+            continueOnError: true
+
+  # ============================================
+  # Stage 2: Security Scan
+  # ============================================
+  - stage: SecurityScan
+    displayName: 'Security Scan'
+    dependsOn: Validate
+    jobs:
+      - job: TFSec
+        displayName: 'Run tfsec'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+
+          - script: |
+              curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+              tfsec $(workingDirectory) --format json --out tfsec-results.json || true
+              tfsec $(workingDirectory) --format sarif --out tfsec-results.sarif || true
+            displayName: 'Run tfsec Security Scan'
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Security Scan Results'
+            inputs:
+              PathtoPublish: 'tfsec-results.json'
+              ArtifactName: 'security-scan'
+            condition: always()
+
+  # ============================================
+  # Stage 3: Plan
+  # ============================================
+  - stage: Plan
+    displayName: 'Terraform Plan'
+    dependsOn: SecurityScan
+    jobs:
+      - job: Plan
+        displayName: 'Generate Terraform Plan'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+            displayName: 'Checkout Repository'
+
+          - task: TerraformInstaller@1
+            displayName: 'Install Terraform'
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Init'
+            inputs:
+              provider: 'azurerm'
+              command: 'init'
+              workingDirectory: '$(workingDirectory)'
+              backendServiceArm: '$(azureServiceConnection)'
+              backendAzureRmResourceGroupName: '$(tfStateResourceGroup)'
+              backendAzureRmStorageAccountName: '$(tfStateStorageAccount)'
+              backendAzureRmContainerName: '$(tfStateContainer)'
+              backendAzureRmKey: '$(tfStateKey)'
+
+          - task: TerraformTaskV4@4
+            displayName: 'Terraform Plan'
+            inputs:
+              provider: 'azurerm'
+              command: 'plan'
+              workingDirectory: '$(workingDirectory)'
+              environmentServiceNameAzureRM: '$(azureServiceConnection)'
+              commandOptions: '-out=$(Build.ArtifactStagingDirectory)/tfplan -detailed-exitcode'
+            env:
+              TF_VAR_environment: ${{ parameters.environment }}
+              DATABRICKS_HOST: $(databricksHost)
+              DATABRICKS_TOKEN: $(databricksToken)
+
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish Terraform Plan'
+            inputs:
+              PathtoPublish: '$(Build.ArtifactStagingDirectory)/tfplan'
+              ArtifactName: 'terraform-plan'
+
+  # ============================================
+  # Stage 4: Apply (Manual Approval Required)
+  # ============================================
+  - stage: Apply
+    displayName: 'Terraform Apply'
+    dependsOn: Plan
+    condition: and(succeeded(), eq('${{ parameters.terraformAction }}', 'apply'))
+    jobs:
+      - deployment: Apply
+        displayName: 'Apply Terraform Changes'
+        pool:
+          vmImage: 'ubuntu-latest'
+        environment: '${{ parameters.environment }}'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  displayName: 'Checkout Repository'
+
+                - task: DownloadBuildArtifacts@1
+                  displayName: 'Download Terraform Plan'
+                  inputs:
+                    buildType: 'current'
+                    downloadType: 'single'
+                    artifactName: 'terraform-plan'
+                    downloadPath: '$(System.ArtifactsDirectory)'
+
+                - task: TerraformInstaller@1
+                  displayName: 'Install Terraform'
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Init'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'init'
+                    workingDirectory: '$(workingDirectory)'
+                    backendServiceArm: '$(azureServiceConnection)'
+                    backendAzureRmResourceGroupName: '$(tfStateResourceGroup)'
+                    backendAzureRmStorageAccountName: '$(tfStateStorageAccount)'
+                    backendAzureRmContainerName: '$(tfStateContainer)'
+                    backendAzureRmKey: '$(tfStateKey)'
+
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Apply'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'apply'
+                    workingDirectory: '$(workingDirectory)'
+                    environmentServiceNameAzureRM: '$(azureServiceConnection)'
+                    commandOptions: '$(System.ArtifactsDirectory)/terraform-plan/tfplan'
+                  env:
+                    TF_VAR_environment: ${{ parameters.environment }}
+                    DATABRICKS_HOST: $(databricksHost)
+                    DATABRICKS_TOKEN: $(databricksToken)
+
+  # ============================================
+  # Stage 5: Destroy (Manual Approval Required)
+  # ============================================
+  - stage: Destroy
+    displayName: 'Terraform Destroy'
+    dependsOn: Plan
+    condition: and(succeeded(), eq('${{ parameters.terraformAction }}', 'destroy'))
+    jobs:
+      - deployment: Destroy
+        displayName: 'Destroy Terraform Resources'
+        pool:
+          vmImage: 'ubuntu-latest'
+        environment: '${{ parameters.environment }}-destroy'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                  displayName: 'Checkout Repository'
+
+                - task: TerraformInstaller@1
+                  displayName: 'Install Terraform'
+                  inputs:
+                    terraformVersion: $(terraformVersion)
+
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Init'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'init'
+                    workingDirectory: '$(workingDirectory)'
+                    backendServiceArm: '$(azureServiceConnection)'
+                    backendAzureRmResourceGroupName: '$(tfStateResourceGroup)'
+                    backendAzureRmStorageAccountName: '$(tfStateStorageAccount)'
+                    backendAzureRmContainerName: '$(tfStateContainer)'
+                    backendAzureRmKey: '$(tfStateKey)'
+
+                - task: TerraformTaskV4@4
+                  displayName: 'Terraform Destroy'
+                  inputs:
+                    provider: 'azurerm'
+                    command: 'destroy'
+                    workingDirectory: '$(workingDirectory)'
+                    environmentServiceNameAzureRM: '$(azureServiceConnection)'
+                  env:
+                    TF_VAR_environment: ${{ parameters.environment }}
+                    DATABRICKS_HOST: $(databricksHost)
+                    DATABRICKS_TOKEN: $(databricksToken)

@@ -1,0 +1,30 @@
+# Development Environment Variables
+# These values should be stored in Azure DevOps Variable Groups (not committed)
+# This file serves as a template/reference
+
+variables:
+  # Azure Service Connection
+  azureServiceConnection: 'azure-dev-connection'
+  
+  # Terraform State Backend
+  tfStateResourceGroup: 'rg-terraform-state-dev'
+  tfStateStorageAccount: 'stterraformstatedev'
+  tfStateContainer: 'tfstate'
+  
+  # Databricks Configuration
+  databricksWorkspaceUrl: 'https://adb-xxxxxxxxxxxx.x.azuredatabricks.net'
+  databricksWorkspaceId: '/subscriptions/xxx/resourceGroups/rg-databricks-dev/providers/Microsoft.Databricks/workspaces/dbw-dev'
+  
+  # Azure Configuration
+  azureSubscriptionId: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+  azureTenantId: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+  azureResourceGroup: 'rg-databricks-dev'
+  azureLocation: 'eastus2'
+  
+  # Unity Catalog Configuration
+  unityCatalogMetastoreId: 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+  
+  # Tags
+  environment: 'dev'
+  costCenter: 'IT'
+  owner: 'data-platform-team'

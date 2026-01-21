@@ -1,0 +1,100 @@
+# Reusable Terraform Steps Template
+# Use this template for consistent Terraform operations across pipelines
+
+parameters:
+  - name: workingDirectory
+    type: string
+  - name: terraformVersion
+    type: string
+    default: '1.6.0'
+  - name: azureServiceConnection
+    type: string
+  - name: backendResourceGroup
+    type: string
+  - name: backendStorageAccount
+    type: string
+  - name: backendContainer
+    type: string
+    default: 'tfstate'
+  - name: backendKey
+    type: string
+  - name: command
+    type: string
+    values:
+      - init
+      - validate
+      - plan
+      - apply
+      - destroy
+  - name: commandOptions
+    type: string
+    default: ''
+  - name: environmentVariables
+    type: object
+    default: {}
+
+steps:
+  - task: TerraformInstaller@1
+    displayName: 'Install Terraform ${{ parameters.terraformVersion }}'
+    inputs:
+      terraformVersion: ${{ parameters.terraformVersion }}
+
+  - ${{ if eq(parameters.command, 'init') }}:
+    - task: TerraformTaskV4@4
+      displayName: 'Terraform Init'
+      inputs:
+        provider: 'azurerm'
+        command: 'init'
+        workingDirectory: '${{ parameters.workingDirectory }}'
+        backendServiceArm: '${{ parameters.azureServiceConnection }}'
+        backendAzureRmResourceGroupName: '${{ parameters.backendResourceGroup }}'
+        backendAzureRmStorageAccountName: '${{ parameters.backendStorageAccount }}'
+        backendAzureRmContainerName: '${{ parameters.backendContainer }}'
+        backendAzureRmKey: '${{ parameters.backendKey }}'
+
+  - ${{ if eq(parameters.command, 'validate') }}:
+    - task: TerraformTaskV4@4
+      displayName: 'Terraform Validate'
+      inputs:
+        provider: 'azurerm'
+        command: 'validate'
+        workingDirectory: '${{ parameters.workingDirectory }}'
+
+  - ${{ if eq(parameters.command, 'plan') }}:
+    - task: TerraformTaskV4@4
+      displayName: 'Terraform Plan'
+      inputs:
+        provider: 'azurerm'
+        command: 'plan'
+        workingDirectory: '${{ parameters.workingDirectory }}'
+        environmentServiceNameAzureRM: '${{ parameters.azureServiceConnection }}'
+        commandOptions: '${{ parameters.commandOptions }}'
+      env:
+        ${{ each var in parameters.environmentVariables }}:
+          ${{ var.key }}: ${{ var.value }}
+
+  - ${{ if eq(parameters.command, 'apply') }}:
+    - task: TerraformTaskV4@4
+      displayName: 'Terraform Apply'
+      inputs:
+        provider: 'azurerm'
+        command: 'apply'
+        workingDirectory: '${{ parameters.workingDirectory }}'
+        environmentServiceNameAzureRM: '${{ parameters.azureServiceConnection }}'
+        commandOptions: '${{ parameters.commandOptions }}'
+      env:
+        ${{ each var in parameters.environmentVariables }}:
+          ${{ var.key }}: ${{ var.value }}
+
+  - ${{ if eq(parameters.command, 'destroy') }}:
+    - task: TerraformTaskV4@4
+      displayName: 'Terraform Destroy'
+      inputs:
+        provider: 'azurerm'
+        command: 'destroy'
+        workingDirectory: '${{ parameters.workingDirectory }}'
+        environmentServiceNameAzureRM: '${{ parameters.azureServiceConnection }}'
+        commandOptions: '-auto-approve'
+      env:
+        ${{ each var in parameters.environmentVariables }}:
+          ${{ var.key }}: ${{ var.value }}
